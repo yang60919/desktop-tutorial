@@ -6,7 +6,7 @@
 <p>测试版 · Test version</p>
 <button id="connect">连接 / Connect</button>
 <button id="disconnect" disabled>断开 / Disconnect</button>
-<button id="authorize" type="button">重新授权 / Choose device</button>
+<button id="authorize" type="button">授权设备 / Choose device</button>
 <p id="status" role="status">未连接 / Disconnected</p>
 <p>实时距离 / Live distance<br><strong id="distance">— mm</strong></p>
 <form id="form">
@@ -30,11 +30,16 @@ function knownDevice(){
  const named=authorized.filter(d=>d.name===targetName);
  return named.length===1?named[0]:null;
 }
+let authorizationState="loading";
 async function loadAuthorized(){
- if(typeof navigator.bluetooth?.getDevices!=="function")return;
- try{const list=await navigator.bluetooth.getDevices();authorized=[...new Map([...list,...authorized].map(d=>[d.id,d])).values()]}catch{}
+ if(typeof navigator.bluetooth?.getDevices!=="function"){authorizationState="unsupported";return}
+ try{
+  const list=await navigator.bluetooth.getDevices();
+  authorized=[...new Map([...list,...authorized].map(d=>[d.id,d])).values()];
+  authorizationState="ready";
+ }catch(e){authorizationState="error: "+String(e)}
 }
-loadAuthorized();
+const authorizationReady=loadAuthorized();
 function status(t){$('status').textContent=t}
 function reset(){clearTimeout(timer);pending=false;characteristic=null; $('read').disabled=$('save').disabled=$('disconnect').disabled=true;$('connect').disabled=false;$('authorize').disabled=false;$('distance').textContent='— mm';status('已断开 / Disconnected')}
 function received(e){
@@ -59,11 +64,22 @@ async function connectDevice(choose=false){
  try{
  if(!bt || !window.isSecureContext)throw Error('需要 HTTPS 和支持网页蓝牙的浏览器 / HTTPS and Web Bluetooth required');
  $('connect').disabled=$('authorize').disabled=true;
- let selected=choose?null:knownDevice();
- if(!selected && !choose && device?.name===targetName)selected=device;
- if(!selected){
-   // A browser permission prompt requires a user gesture.
+ let selected;
+ if(choose){
+   // Only this explicit action opens the browser permission chooser.
    selected=await bt.requestDevice({filters:[{name:targetName}],optionalServices:[svc]});
+ }else{
+   await authorizationReady;
+   selected=knownDevice() || (device?.name===targetName ? device : null);
+   if(!selected){
+     $('connect').disabled=$('authorize').disabled=false;
+     if(authorizationState==="unsupported")
+       status('浏览器不支持读取已授权设备，请点“重新授权”。 / Browser cannot retrieve authorized devices.');
+     else if(authorizationState.startsWith("error:"))
+       status('读取授权失败，请点“重新授权”。 / '+authorizationState);
+     else status('未找到唯一的已授权 ble_test，请点“重新授权”。 / No unique authorized device.');
+     return;
+   }
  }
  device=selected;
  remember(device.id);
@@ -91,3 +107,4 @@ $('form').onsubmit=e=>{e.preventDefault();if(!$('form').reportValidity())return;
  [Number($('a').value),Number($('b').value),Number($('c').checked)].forEach((n,i)=>v.setUint16(1+2*i,n,true));send(buf);
 };
 </script></html>
+
