@@ -6,6 +6,7 @@
 <p>测试版 · Test version</p>
 <button id="connect">连接 / Connect</button>
 <button id="disconnect" disabled>断开 / Disconnect</button>
+<button id="authorize" type="button">重新授权 / Choose device</button>
 <p id="status" role="status">未连接 / Disconnected</p>
 <p>实时距离 / Live distance<br><strong id="distance">— mm</strong></p>
 <form id="form">
@@ -19,12 +20,26 @@
 <script>
 const svc='7b2c0001-8d62-4f6a-9c10-5e708b12a401', ch='7b2c0003-8d62-4f6a-9c10-5e708b12a401';
 const $=id=>document.getElementById(id);
-let device, characteristic, timer, pending=false;
+const targetName="ble_test", storageKey="ble-setup-device-id";
+let device, characteristic, timer, pending=false, authorized=[];
+function savedId(){try{return localStorage.getItem(storageKey)}catch{return null}}
+function remember(id){try{localStorage.setItem(storageKey,id)}catch{}}
+function knownDevice(){
+ const id=savedId(), match=authorized.find(d=>d.id===id);
+ if(match)return match;
+ const named=authorized.filter(d=>d.name===targetName);
+ return named.length===1?named[0]:null;
+}
+async function loadAuthorized(){
+ if(typeof navigator.bluetooth?.getDevices!=="function")return;
+ try{const list=await navigator.bluetooth.getDevices();authorized=[...new Map([...list,...authorized].map(d=>[d.id,d])).values()]}catch{}
+}
+loadAuthorized();
 function status(t){$('status').textContent=t}
-function reset(){clearTimeout(timer);pending=false;characteristic=null; $('read').disabled=$('save').disabled=$('disconnect').disabled=true;$('connect').disabled=false;distance.textContent='— mm';status('已断开 / Disconnected')}
+function reset(){clearTimeout(timer);pending=false;characteristic=null; $('read').disabled=$('save').disabled=$('disconnect').disabled=true;$('connect').disabled=false;$('authorize').disabled=false;$('distance').textContent='— mm';status('已断开 / Disconnected')}
 function received(e){
  const v=e.target.value;
- if(v.byteLength===4 && v.getUint8(0)===0x90){distance.textContent=v.getUint16(2,true)+' mm';return}
+ if(v.byteLength===4 && v.getUint8(0)===0x90){$('distance').textContent=v.getUint16(2,true)+' mm';return}
  if(v.byteLength!==8){status('响应格式错误 / Invalid response');return}
  clearTimeout(timer);pending=false;
  const op=v.getUint8(0), err=v.getUint8(1);
@@ -39,19 +54,36 @@ async function send(bytes){
  try{await characteristic.writeValueWithResponse(bytes)}
  catch(e){clearTimeout(timer);pending=false;status(String(e))}
 }
-$('connect').onclick=async()=>{
+async function connectDevice(choose=false){
+ const bt=navigator.bluetooth;
  try{
- if(!navigator.bluetooth || !window.isSecureContext)throw Error('需要 HTTPS 和支持网页蓝牙的浏览器 / HTTPS and Web Bluetooth required');
- device=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[svc]});
- device.addEventListener('gattserverdisconnected',reset);
+ if(!bt || !window.isSecureContext)throw Error('需要 HTTPS 和支持网页蓝牙的浏览器 / HTTPS and Web Bluetooth required');
+ $('connect').disabled=$('authorize').disabled=true;
+ let selected=choose?null:knownDevice();
+ if(!selected && !choose && device?.name===targetName)selected=device;
+ if(!selected){
+   // A browser permission prompt requires a user gesture.
+   selected=await bt.requestDevice({filters:[{name:targetName}],optionalServices:[svc]});
+ }
+ device=selected;
+ remember(device.id);
+ authorized=[device,...authorized.filter(d=>d.id!==device.id)];
+ device.addEventListener('gattserverdisconnected',onDisconnected);
+ status('正在连接 / Connecting');
  const server=await device.gatt.connect();
  characteristic=await (await server.getPrimaryService(svc)).getCharacteristic(ch);
  characteristic.addEventListener('characteristicvaluechanged',received);
  await characteristic.startNotifications();
- $('connect').disabled=true;$('disconnect').disabled=false;$('read').disabled=$('save').disabled=false;
+ $('disconnect').disabled=false;$('read').disabled=$('save').disabled=false;
  await send(new Uint8Array([1]));
- }catch(e){if(device?.gatt?.connected)device.gatt.disconnect();reset();status(String(e))}
-};
+ }catch(e){
+ if(device?.gatt?.connected)device.gatt.disconnect();
+ reset();status(String(e));
+ }finally{$('authorize').disabled=!!device?.gatt?.connected}
+}
+function onDisconnected(e){if(e.target===device)reset()}
+$('connect').onclick=()=>connectDevice();
+$('authorize').onclick=()=>connectDevice(true);
 $('disconnect').onclick=()=>device?.gatt?.disconnect();
 $('read').onclick=()=>send(new Uint8Array([1]));
 $('form').onsubmit=e=>{e.preventDefault();if(!$('form').reportValidity())return;
