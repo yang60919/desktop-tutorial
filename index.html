@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BLE Setup</title>
+<style>body{font:16px system-ui;max-width:520px;margin:24px auto;padding:0 16px;color:#172339;background:#f4f6fa}main{background:white;border-radius:14px;padding:20px}button,input{font:inherit;padding:10px;border-radius:7px;border:1px solid #9caac0}button{background:#165ac8;color:white;cursor:pointer;margin:5px 0}button:disabled{opacity:.5}label{display:block;margin:16px 0}input[type=number]{width:100%;box-sizing:border-box}pre{white-space:pre-wrap}small{color:#52627b}</style>
+<main><h1>设备设置 / Device setup</h1>
+<p>测试版 · Test version</p>
+<button id="connect">连接 / Connect</button>
+<button id="disconnect" disabled>断开 / Disconnect</button>
+<p id="status" role="status">未连接 / Disconnected</p>
+<form id="form">
+<label>参数 A / Parameter A (1–1000)<input id="a" type="number" min="1" max="1000" required value="100"></label>
+<label>参数 B / Parameter B (1–100)<input id="b" type="number" min="1" max="100" required value="10"></label>
+<label><input id="c" type="checkbox" checked> 参数 C / Parameter C</label>
+<button type="button" id="read" disabled>读取 / Read</button>
+<button id="save" disabled>写入测试值 / Write</button>
+</form><small>测试值仅保存在 RAM，重启后恢复默认值。 / Values reset on reboot.</small>
+</main>
+<script>
+const svc='7b2c0001-8d62-4f6a-9c10-5e708b12a401', ch='7b2c0003-8d62-4f6a-9c10-5e708b12a401';
+const $=id=>document.getElementById(id);
+let device, characteristic, timer, pending=false;
+function status(t){$('status').textContent=t}
+function reset(){clearTimeout(timer);pending=false;characteristic=null; $('read').disabled=$('save').disabled=$('disconnect').disabled=true;$('connect').disabled=false;status('已断开 / Disconnected')}
+function received(e){
+ const v=e.target.value;
+ if(v.byteLength!==8){status('响应格式错误 / Invalid response');return}
+ clearTimeout(timer);pending=false;
+ const op=v.getUint8(0), err=v.getUint8(1);
+ if(err || (op!==0x81 && op!==0x82)){status('设备拒绝请求 / Request rejected');return}
+ $('a').value=v.getUint16(2,true);$('b').value=v.getUint16(4,true);$('c').checked=!!v.getUint16(6,true);
+ status(op===0x82?'已写入 RAM / Written to RAM':'读取成功 / Read complete');
+}
+async function send(bytes){
+ if(!characteristic || pending)return;
+ pending=true;status('等待设备 / Waiting');
+ timer=setTimeout(()=>{pending=false;status('响应超时 / Timeout')},5000);
+ try{await characteristic.writeValueWithResponse(bytes)}
+ catch(e){clearTimeout(timer);pending=false;status(String(e))}
+}
+$('connect').onclick=async()=>{
+ try{
+ if(!navigator.bluetooth || !window.isSecureContext)throw Error('需要 HTTPS 和支持网页蓝牙的浏览器 / HTTPS and Web Bluetooth required');
+ device=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[svc]});
+ device.addEventListener('gattserverdisconnected',reset);
+ const server=await device.gatt.connect();
+ characteristic=await (await server.getPrimaryService(svc)).getCharacteristic(ch);
+ characteristic.addEventListener('characteristicvaluechanged',received);
+ await characteristic.startNotifications();
+ $('connect').disabled=true;$('disconnect').disabled=false;$('read').disabled=$('save').disabled=false;
+ await send(new Uint8Array([1]));
+ }catch(e){if(device?.gatt?.connected)device.gatt.disconnect();reset();status(String(e))}
+};
+$('disconnect').onclick=()=>device?.gatt?.disconnect();
+$('read').onclick=()=>send(new Uint8Array([1]));
+$('form').onsubmit=e=>{e.preventDefault();if(!$('form').reportValidity())return;
+ const buf=new Uint8Array(7),v=new DataView(buf.buffer);buf[0]=2;
+ [Number($('a').value),Number($('b').value),Number($('c').checked)].forEach((n,i)=>v.setUint16(1+2*i,n,true));send(buf);
+};
+</script></html>
