@@ -7,6 +7,11 @@
 <button id="connect">连接 / Connect</button>
 <button id="disconnect" disabled>断开 / Disconnect</button>
 <p id="status" role="status">未连接 / Disconnected</p>
+<section id="auth" hidden><p>请输入设备序列号后四位，或使用厂家密钥。</p>
+<label>验证方式 / Access<select id="mode"><option value="pin">设备序列号后四位</option><option value="factory">厂家恢复密钥</option></select></label>
+<label>验证码 / Code<input id="code" type="password" autocomplete="off" inputmode="numeric"></label>
+<button id="verify" type="button">验证 / Verify</button></section>
+<section id="business" hidden>
 <p>实时距离 / Live distance<br><strong id="distance">— mm</strong></p>
 <form id="form">
 <label>参数 A / Parameter A (1–1000)<input id="a" type="number" min="1" max="1000" required value="100"></label>
@@ -14,51 +19,91 @@
 <label><input id="c" type="checkbox" checked> 参数 C / Parameter C</label>
 <button type="button" id="read" disabled>读取 / Read</button>
 <button id="save" disabled>写入测试值 / Write</button>
-</form><small>测试值仅保存在 RAM，重启后恢复默认值。 / Values reset on reboot.</small>
+</form></section><small>测试值仅保存在 RAM，重启后恢复默认值。 / Values reset on reboot.</small>
 </main>
 <script>
 const svc='7b2c0001-8d62-4f6a-9c10-5e708b12a401', ch='7b2c0003-8d62-4f6a-9c10-5e708b12a401';
 const $=id=>document.getElementById(id);
-let device, characteristic, timer, pending=false;
+let device, characteristic, timer, pending=false, verified=false, factoryCode='';
 function status(t){$('status').textContent=t}
-function reset(){clearTimeout(timer);pending=false;characteristic=null; $('read').disabled=$('save').disabled=$('disconnect').disabled=true;$('connect').disabled=false;$('distance').textContent='— mm';status('已断开 / Disconnected')}
-function received(e){
- const v=e.target.value;
- if(v.byteLength===4 && v.getUint8(0)===0x90){$('distance').textContent=v.getUint16(2,true)+' mm';return}
- if(v.byteLength!==8){status('响应格式错误 / Invalid response');return}
- clearTimeout(timer);pending=false;
- const op=v.getUint8(0), err=v.getUint8(1);
- if(err || (op!==0x81 && op!==0x82)){status('设备拒绝请求 / Request rejected');return}
- $('a').value=v.getUint16(2,true);$('b').value=v.getUint16(4,true);$('c').checked=!!v.getUint16(6,true);
- status(op===0x82?'已写入 RAM / Written to RAM':'读取成功 / Read complete');
+function reset(){
+ clearTimeout(timer);pending=false;verified=false;factoryCode='';characteristic=null;
+ $('auth').hidden=$('business').hidden=true;$('code').value='';
+ $('read').disabled=$('save').disabled=$('disconnect').disabled=true;
+ $('connect').disabled=false;$('verify').disabled=false;$('distance').textContent='— mm';
+ status('已断开 / Disconnected');
 }
 async function send(bytes){
  if(!characteristic || pending)return;
  pending=true;status('等待设备 / Waiting');
- timer=setTimeout(()=>{pending=false;status('响应超时 / Timeout')},5000);
+ timer=setTimeout(()=>{pending=false;$('verify').disabled=false;status('响应超时 / Timeout')},5000);
  try{await characteristic.writeValueWithResponse(bytes)}
- catch(e){clearTimeout(timer);pending=false;status(String(e))}
+ catch(e){clearTimeout(timer);pending=false;$('verify').disabled=false;status(String(e))}
+}
+async function received(e){
+ const v=e.target.value, op=v.getUint8(0);
+ if(v.byteLength===4 && op===0x90){if(verified)$('distance').textContent=v.getUint16(2,true)+' mm';return}
+ clearTimeout(timer);pending=false;
+ if(v.byteLength===18 && op===0x84){
+  try{
+   if(!factoryCode)throw Error('缺少厂家密钥');
+   const key=await crypto.subtle.importKey('raw',Uint8Array.from(factoryCode.match(/../g),x=>parseInt(x,16)),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+   const msg=new Uint8Array(23);msg.set(new TextEncoder().encode('FACTORY'));
+   msg.set(new Uint8Array(v.buffer,v.byteOffset+2,16),7);
+   const mac=new Uint8Array(await crypto.subtle.sign('HMAC',key,msg));
+   const proof=new Uint8Array(17);proof[0]=5;proof.set(mac.slice(0,16),1);
+   factoryCode='';await send(proof);
+  }catch(err){factoryCode='';$('verify').disabled=false;status(String(err))}
+  return;
+ }
+ if(v.byteLength===2 && op===0x83){
+  factoryCode='';$('code').value='';$('verify').disabled=false;
+  if(v.getUint8(1)!==0){verified=false;status('验证码错误 / Verification failed');return}
+  verified=true;$('auth').hidden=true;$('business').hidden=false;
+  $('read').disabled=$('save').disabled=false;status('验证成功 / Verified');
+  await send(new Uint8Array([1]));return;
+ }
+ if(v.byteLength!==8 || !verified){status('响应格式错误 / Invalid response');return}
+ const err=v.getUint8(1);
+ if(err || (op!==0x81 && op!==0x82)){status('设备拒绝请求 / Request rejected');return}
+ $('a').value=v.getUint16(2,true);$('b').value=v.getUint16(4,true);$('c').checked=!!v.getUint16(6,true);
+ status(op===0x82?'已写入 RAM / Written to RAM':'读取成功 / Read complete');
 }
 $('connect').onclick=async()=>{
  try{
- if(!navigator.bluetooth || !window.isSecureContext)throw Error('需要 HTTPS 和支持网页蓝牙的浏览器 / HTTPS and Web Bluetooth required');
- device=await navigator.bluetooth.requestDevice({filters:[{name:'ble_test'}],optionalServices:[svc]});
- device.addEventListener('gattserverdisconnected',reset);
- const server=await device.gatt.connect();
- characteristic=await (await server.getPrimaryService(svc)).getCharacteristic(ch);
- characteristic.addEventListener('characteristicvaluechanged',received);
- await characteristic.startNotifications();
- $('connect').disabled=true;$('disconnect').disabled=false;$('read').disabled=$('save').disabled=false;
- await send(new Uint8Array([1]));
+  if(!navigator.bluetooth || !window.isSecureContext)throw Error('需要 HTTPS 和支持网页蓝牙的浏览器 / HTTPS and Web Bluetooth required');
+  $('connect').disabled=true;
+  device=await navigator.bluetooth.requestDevice({filters:[{name:'ble_test'}],optionalServices:[svc]});
+  device.addEventListener('gattserverdisconnected',reset);
+  const server=await device.gatt.connect();
+  characteristic=await (await server.getPrimaryService(svc)).getCharacteristic(ch);
+  characteristic.addEventListener('characteristicvaluechanged',received);
+  await characteristic.startNotifications();
+  $('disconnect').disabled=false;$('auth').hidden=false;status('已连接，请验证 / Connected, verify access');
  }catch(e){if(device?.gatt?.connected)device.gatt.disconnect();reset();status(String(e))}
+};
+$('mode').onchange=()=>{$('code').value='';$('code').inputMode=$('mode').value==='pin'?'numeric':'text'};
+$('verify').onclick=async()=>{
+ if(pending || !characteristic)return;
+ const code=$('code').value.trim();
+ if($('mode').value==='pin'){
+  if(!/^\d{4}$/.test(code)){status('请输入四位数字 / Enter four digits');return}
+  $('verify').disabled=true;await send(new Uint8Array([3,...new TextEncoder().encode(code)]));
+ }else{
+  if(!/^[0-9a-fA-F]{64}$/.test(code)){status('请输入 64 位十六进制密钥 / Enter 64 hex characters');return}
+  if(!crypto?.subtle){status('浏览器不支持安全认证 / Web Crypto unavailable');return}
+  factoryCode=code;$('verify').disabled=true;await send(new Uint8Array([4]));
+ }
 };
 $('disconnect').onclick=()=>device?.gatt?.disconnect();
 $('read').onclick=()=>send(new Uint8Array([1]));
-$('form').onsubmit=e=>{e.preventDefault();if(!$('form').reportValidity())return;
+$('form').onsubmit=e=>{
+ e.preventDefault();if(!verified || !$('form').reportValidity())return;
  const buf=new Uint8Array(7),v=new DataView(buf.buffer);buf[0]=2;
  [Number($('a').value),Number($('b').value),Number($('c').checked)].forEach((n,i)=>v.setUint16(1+2*i,n,true));send(buf);
 };
 </script></html>
+
 
 
 
