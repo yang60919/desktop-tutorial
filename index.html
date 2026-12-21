@@ -7,6 +7,7 @@
 <button id="connect">连接 / Connect</button>
 <button id="disconnect" disabled>断开 / Disconnect</button>
 <p id="status" role="status">未连接 / Disconnected</p>
+<p>实时距离 / Live distance<br><strong id="distance">— mm</strong></p>
 <form id="form">
 <label>参数 A / Parameter A (1–1000)<input id="a" type="number" min="1" max="1000" required value="100"></label>
 <label>参数 B / Parameter B (1–100)<input id="b" type="number" min="1" max="100" required value="10"></label>
@@ -20,9 +21,10 @@ const svc='7b2c0001-8d62-4f6a-9c10-5e708b12a401', ch='7b2c0003-8d62-4f6a-9c10-5e
 const $=id=>document.getElementById(id);
 let device, characteristic, timer, pending=false;
 function status(t){$('status').textContent=t}
-function reset(){clearTimeout(timer);pending=false;characteristic=null; $('read').disabled=$('save').disabled=$('disconnect').disabled=true;$('connect').disabled=false;status('已断开 / Disconnected')}
+function reset(){clearTimeout(timer);pending=false;characteristic=null; $('read').disabled=$('save').disabled=$('disconnect').disabled=true;$('connect').disabled=false;distance.textContent='— mm';status('已断开 / Disconnected')}
 function received(e){
  const v=e.target.value;
+ if(v.byteLength===4 && v.getUint8(0)===0x90){distance.textContent=v.getUint16(2,true)+' mm';return}
  if(v.byteLength!==8){status('响应格式错误 / Invalid response');return}
  clearTimeout(timer);pending=false;
  const op=v.getUint8(0), err=v.getUint8(1);
