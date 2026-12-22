@@ -12,6 +12,14 @@
 <button id="verify" type="button">验证 / Verify</button></section>
 <section id="business" hidden>
 <p>实时距离 / Live distance<br><strong id="distance">— mm</strong></p>
+<p>单片机接收 RSSI / Device RX RSSI<br><strong id="rssi">— dBm</strong></p>
+<fieldset><legend>通信测试 / Link test</legend>
+<p>时间 / Time <span id="elapsed">0 s</span></p>
+<p>收到 / Received <span id="count">0</span> · 漏收 / Missed <span id="missed">0</span></p>
+<p>漏收率 / Missing rate <strong id="rate">—</strong></p>
+<p>断连 / Disconnects <span id="drops">0</span></p>
+<button id="test" type="button">开始测试 / Start</button>
+<button id="clear" type="button">清零 / Reset</button></fieldset>
 <form id="form">
 <label>参数 A / Parameter A (1–1000)<input id="a" type="number" min="1" max="1000" required value="100"></label>
 <label>参数 B / Parameter B (1–100)<input id="b" type="number" min="1" max="100" required value="10"></label>
@@ -24,9 +32,21 @@
 const svc='7b2c0001-8d62-4f6a-9c10-5e708b12a401', ch='7b2c0003-8d62-4f6a-9c10-5e708b12a401';
 const $=id=>document.getElementById(id);
 let device, characteristic, timer, pending=false, verified=false;
+let testing=false, started=0, elapsed=0, count=0, missed=0, drops=0, lastSeq=null;
+function render(){
+ $('elapsed').textContent=((elapsed+(testing?Date.now()-started:0))/1000).toFixed(1)+' s';
+ $('count').textContent=count;$('missed').textContent=missed;$('drops').textContent=drops;
+ $('rate').textContent=count+missed ? (100*missed/(count+missed)).toFixed(2)+'%' : '—';
+}
+function clearStats(){count=missed=drops=elapsed=0;lastSeq=null;if(testing)started=Date.now();render()}
+$('test').onclick=()=>{if(testing){elapsed+=Date.now()-started;testing=false;lastSeq=null;$('test').textContent='开始测试 / Start'}else{testing=true;started=Date.now();lastSeq=null;$('test').textContent='停止测试 / Stop'}render()};
+$('clear').onclick=clearStats;
+setInterval(render,250);
 function status(t){$('status').textContent=t}
 function reset(){
+ if(verified && testing){drops++;lastSeq=null;render()}
  clearTimeout(timer);pending=false;verified=false;characteristic=null;
+ $('rssi').textContent='— dBm';
  $('auth').hidden=$('business').hidden=true;$('code').value='';
  $('read').disabled=$('save').disabled=$('disconnect').disabled=true;
  $('connect').disabled=false;$('verify').disabled=false;$('distance').textContent='— mm';
@@ -41,7 +61,15 @@ async function send(bytes){
 }
 async function received(e){
  const v=e.target.value, op=v.getUint8(0);
- if(v.byteLength===4 && op===0x90){if(verified)$('distance').textContent=v.getUint16(2,true)+' mm';return}
+ if(v.byteLength===7 && op===0x91){
+  if(!verified)return;
+  const seq=v.getUint16(1,true);$('distance').textContent=v.getUint16(3,true)+' mm';
+  $('rssi').textContent=v.getUint8(6)?v.getInt8(5)+' dBm':'— dBm';
+  if(testing){
+   if(lastSeq!==null){const delta=(seq-lastSeq+65536)%65536;if(delta===0 || delta>=32768)return;missed+=delta-1}
+   lastSeq=seq;count++;render();
+  }return;
+ }
  clearTimeout(timer);pending=false;
  if(v.byteLength===2 && op===0x83){
   $('code').value='';$('verify').disabled=false;
@@ -84,6 +112,7 @@ $('form').onsubmit=e=>{
  [Number($('a').value),Number($('b').value),Number($('c').checked)].forEach((n,i)=>v.setUint16(1+2*i,n,true));send(buf);
 };
 </script></html>
+
 
 
 
