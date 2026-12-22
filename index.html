@@ -3,12 +3,11 @@
 <title>BLE Setup</title>
 <style>body{font:16px system-ui;max-width:520px;margin:24px auto;padding:0 16px;color:#172339;background:#f4f6fa}main{background:white;border-radius:14px;padding:20px}button,input{font:inherit;padding:10px;border-radius:7px;border:1px solid #9caac0}button{background:#165ac8;color:white;cursor:pointer;margin:5px 0}button:disabled{opacity:.5}label{display:block;margin:16px 0}input[type=number]{width:100%;box-sizing:border-box}pre{white-space:pre-wrap}small{color:#52627b}</style>
 <main><h1>设备设置 / Device setup</h1>
-<p>测试版 · Test version</p>
+<p>设备验证版 · Device access</p>
 <button id="connect">连接 / Connect</button>
 <button id="disconnect" disabled>断开 / Disconnect</button>
 <p id="status" role="status">未连接 / Disconnected</p>
-<section id="auth" hidden><p>请输入设备序列号后四位，或使用厂家密钥。</p>
-<label>验证方式 / Access<select id="mode"><option value="pin">设备序列号后四位</option><option value="factory">厂家恢复密钥</option></select></label>
+<section id="auth" hidden><p>请输入序列号后四位或厂家恢复码。</p>
 <label>验证码 / Code<input id="code" type="password" autocomplete="off" inputmode="numeric"></label>
 <button id="verify" type="button">验证 / Verify</button></section>
 <section id="business" hidden>
@@ -24,10 +23,10 @@
 <script>
 const svc='7b2c0001-8d62-4f6a-9c10-5e708b12a401', ch='7b2c0003-8d62-4f6a-9c10-5e708b12a401';
 const $=id=>document.getElementById(id);
-let device, characteristic, timer, pending=false, verified=false, factoryCode='';
+let device, characteristic, timer, pending=false, verified=false;
 function status(t){$('status').textContent=t}
 function reset(){
- clearTimeout(timer);pending=false;verified=false;factoryCode='';characteristic=null;
+ clearTimeout(timer);pending=false;verified=false;characteristic=null;
  $('auth').hidden=$('business').hidden=true;$('code').value='';
  $('read').disabled=$('save').disabled=$('disconnect').disabled=true;
  $('connect').disabled=false;$('verify').disabled=false;$('distance').textContent='— mm';
@@ -44,20 +43,8 @@ async function received(e){
  const v=e.target.value, op=v.getUint8(0);
  if(v.byteLength===4 && op===0x90){if(verified)$('distance').textContent=v.getUint16(2,true)+' mm';return}
  clearTimeout(timer);pending=false;
- if(v.byteLength===18 && op===0x84){
-  try{
-   if(!factoryCode)throw Error('缺少厂家密钥');
-   const key=await crypto.subtle.importKey('raw',Uint8Array.from(factoryCode.match(/../g),x=>parseInt(x,16)),{name:'HMAC',hash:'SHA-256'},false,['sign']);
-   const msg=new Uint8Array(23);msg.set(new TextEncoder().encode('FACTORY'));
-   msg.set(new Uint8Array(v.buffer,v.byteOffset+2,16),7);
-   const mac=new Uint8Array(await crypto.subtle.sign('HMAC',key,msg));
-   const proof=new Uint8Array(17);proof[0]=5;proof.set(mac.slice(0,16),1);
-   factoryCode='';await send(proof);
-  }catch(err){factoryCode='';$('verify').disabled=false;status(String(err))}
-  return;
- }
  if(v.byteLength===2 && op===0x83){
-  factoryCode='';$('code').value='';$('verify').disabled=false;
+  $('code').value='';$('verify').disabled=false;
   if(v.getUint8(1)!==0){verified=false;status('验证码错误 / Verification failed');return}
   verified=true;$('auth').hidden=true;$('business').hidden=false;
   $('read').disabled=$('save').disabled=false;status('验证成功 / Verified');
@@ -82,18 +69,12 @@ $('connect').onclick=async()=>{
   $('disconnect').disabled=false;$('auth').hidden=false;status('已连接，请验证 / Connected, verify access');
  }catch(e){if(device?.gatt?.connected)device.gatt.disconnect();reset();status(String(e))}
 };
-$('mode').onchange=()=>{$('code').value='';$('code').inputMode=$('mode').value==='pin'?'numeric':'text'};
 $('verify').onclick=async()=>{
  if(pending || !characteristic)return;
  const code=$('code').value.trim();
- if($('mode').value==='pin'){
-  if(!/^\d{4}$/.test(code)){status('请输入四位数字 / Enter four digits');return}
-  $('verify').disabled=true;await send(new Uint8Array([3,...new TextEncoder().encode(code)]));
- }else{
-  if(!/^[0-9a-fA-F]{64}$/.test(code)){status('请输入 64 位十六进制密钥 / Enter 64 hex characters');return}
-  if(!crypto?.subtle){status('浏览器不支持安全认证 / Web Crypto unavailable');return}
-  factoryCode=code;$('verify').disabled=true;await send(new Uint8Array([4]));
- }
+ if(!/^\d{4}$/.test(code)){status('请输入四位数字 / Enter four digits');return}
+ $('verify').disabled=true;
+ await send(new Uint8Array([3,...new TextEncoder().encode(code)]));
 };
 $('disconnect').onclick=()=>device?.gatt?.disconnect();
 $('read').onclick=()=>send(new Uint8Array([1]));
@@ -103,6 +84,7 @@ $('form').onsubmit=e=>{
  [Number($('a').value),Number($('b').value),Number($('c').checked)].forEach((n,i)=>v.setUint16(1+2*i,n,true));send(buf);
 };
 </script></html>
+
 
 
 
